@@ -1,0 +1,156 @@
+// API Bank Monopoli: document store di atas D1, dengan aturan akses yang sama
+// seperti versi claude.ai:
+//   - semua data bisa dibaca, hanya bank yang bisa menulis
+//   - secret/*      : hanya bank (hash PIN)
+//   - req/<uid>     : kotak permintaan pemain; hanya pemilik perangkat itu (dan bank)
+
+const MAX_BODY = 64 * 1024;
+const MAX_PLAYER_DOC = 16 * 1024;
+const MAX_QUERIES = 32;
+const SEG = /^[A-Za-z0-9_\-.~:@+]{1,200}$/;
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+const fail = (code, status = 400) => json({ code }, status);
+
+async function sha256(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function identify(request, env) {
+  const device = request.headers.get('x-device') || '';
+  const uid = /^[a-f0-9]{64}$/.test(device) ? 'u_' + (await sha256(device)).slice(0, 24) : null;
+  let key = request.headers.get('x-bank-key') || '';
+  try { key = decodeURIComponent(key); } catch { key = ''; }
+  // bandingkan hash supaya lama pembandingan tidak membocorkan isi kunci
+  const admin = !!env.BANK_KEY && !!key && (await sha256(key)) === (await sha256(env.BANK_KEY));
+  return { uid, admin };
+}
+
+function splitDoc(path) {
+  const s = String(path || '').split('/');
+  if (s.length % 2 !== 0 || s.length > 16 || !s.every(x => SEG.test(x) && x !== '.' && x !== '..')) return null;
+  return { path: s.join('/'), col: s.slice(0, -1).join('/'), id: s[s.length - 1] };
+}
+
+const canRead = (who, col, id) => {
+  const root = col.split('/')[0];
+  if (root === 'secret') return who.admin;
+  if (root === 'req') return who.admin || (col === 'req' && id === who.uid);
+  return true;
+};
+const canWrite = (who, d) => who.admin || (!!who.uid && d.path === 'req/' + who.uid);
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+// objek digabung rekursif; selain itu (termasuk array dan null) menggantikan nilai lama
+function merge(a, b) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) out[k] = isObj(v) && isObj(out[k]) ? merge(out[k], v) : v;
+  return out;
+}
+
+const bump = db => db.prepare('UPDATE meta SET v = v + 1 WHERE k = ?').bind('seq');
+const SEQ = "(SELECT v FROM meta WHERE k = 'seq')";
+const row = (db, path) => db.prepare('SELECT path, col, id, data, seq, holder, until FROM docs WHERE path = ?').bind(path).first();
+const out = r => ({ col: r.col, id: r.id, seq: r.seq, data: r.data == null ? null : JSON.parse(r.data) });
+
+async function put(db, d, data) {
+  const res = await db.batch([
+    bump(db),
+    db.prepare(`INSERT INTO docs (path, col, id, data, seq) VALUES (?, ?, ?, ?, ${SEQ})
+      ON CONFLICT(path) DO UPDATE SET data = excluded.data, seq = excluded.seq RETURNING col, id, data, seq`)
+      .bind(d.path, d.col, d.id, data == null ? null : JSON.stringify(data)),
+  ]);
+  return out(res[1].results[0]);
+}
+
+// tulis hanya jika dokumen belum berubah sejak dibaca; ulangi jika bentrok
+async function update(db, d, patch, extra) {
+  for (let i = 0; i < 6; i++) {
+    const cur = await row(db, d.path);
+    if (!cur || cur.data == null) return null;
+    const next = merge(JSON.parse(cur.data), patch);
+    const res = await db.batch([
+      bump(db),
+      db.prepare(`UPDATE docs SET data = ?, seq = ${SEQ} WHERE path = ? AND seq = ? RETURNING col, id, data, seq`)
+        .bind(JSON.stringify(next), d.path, cur.seq),
+      ...(extra ? [extra] : []),
+    ]);
+    if (res[1].results.length) return out(res[1].results[0]);
+  }
+  throw new Error('conflict');
+}
+
+async function acquire(db, d, { holder, ttlMs, data }) {
+  const now = Date.now();
+  const until = now + Math.min(600000, Math.max(1000, ttlMs || 30000));
+  const init = JSON.stringify(data || {});
+  const res = await db.batch([bump(db), db.prepare(`INSERT INTO docs (path, col, id, data, seq, holder, until) VALUES (?1, ?2, ?3, ?4, ${SEQ}, ?5, ?6)
+      ON CONFLICT(path) DO UPDATE SET holder = ?5, until = ?6, seq = excluded.seq, data = COALESCE(docs.data, ?4)
+      WHERE docs.holder IS NULL OR docs.holder = ?5 OR docs.until < ?7
+      RETURNING col, id, data, seq`)
+    .bind(d.path, d.col, d.id, init, String(holder), until, now)]);
+  const got = res[1].results[0];
+  if (!got) return { acquired: false };
+  const doc = data ? await update(db, d, data) : out(got);
+  return { acquired: true, doc };
+}
+
+async function sync(db, who, queries) {
+  if (!Array.isArray(queries) || !queries.length || queries.length > MAX_QUERIES) return null;
+  const where = [], args = [];
+  for (const q of queries) {
+    where.push('(col = ? AND seq > ?)');
+    args.push(String(q.col), Number(q.since) || 0);
+  }
+  // head dibaca SEBELUM data: tulisan yang masuk di antaranya akan terambil lagi, tidak pernah terlewat
+  const head = await db.prepare("SELECT v FROM meta WHERE k = 'seq'").first();
+  const { results } = await db.prepare(`SELECT col, id, data, seq FROM docs WHERE ${where.join(' OR ')} ORDER BY seq`).bind(...args).all();
+  const docs = results.filter(r => canRead(who, r.col, r.id)).map(out);
+  return { seq: head ? head.v : 0, docs };
+}
+
+export async function onRequest({ request, env, params }) {
+  if (!env.DB) return fail('unavailable', 500);
+  const route = [].concat(params.path || []).join('/');
+  const who = await identify(request, env);
+  try {
+    if (route === 'me') return json(who);
+
+    if (request.method === 'GET' && route === 'doc') {
+      const d = splitDoc(new URL(request.url).searchParams.get('path'));
+      if (!d) return fail('invalid_argument');
+      const r = canRead(who, d.col, d.id) ? await row(env.DB, d.path) : null;
+      return json({ doc: r ? out(r) : null });
+    }
+
+    if (request.method !== 'POST') return fail('invalid_argument', 405);
+    const text = await request.text();
+    if (text.length > MAX_BODY) return fail('invalid_argument', 413);
+    const body = JSON.parse(text);
+
+    if (route === 'sync') {
+      const r = await sync(env.DB, who, body.q);
+      return r ? json(r) : fail('invalid_argument');
+    }
+
+    const d = splitDoc(body.path);
+    if (!d) return fail('invalid_argument');
+    if (!canWrite(who, d)) return fail('invalid_argument', 403);
+    if (route !== 'delete' && route !== 'acquire' && !isObj(body.data)) return fail('invalid_argument');
+    if (!who.admin && (route !== 'set' || text.length > MAX_PLAYER_DOC)) return fail('invalid_argument', 403);
+
+    if (route === 'set') return json({ doc: await put(env.DB, d, body.data) });
+    if (route === 'delete') return json({ doc: await put(env.DB, d, null) });
+    if (route === 'update') {
+      const doc = await update(env.DB, d, body.data);
+      return doc ? json({ doc }) : fail('invalid_argument');
+    }
+    if (route === 'acquire') return json(await acquire(env.DB, d, body));
+    return fail('invalid_argument', 404);
+  } catch (e) {
+    console.error(e);
+    return fail('unavailable', 500);
+  }
+}
