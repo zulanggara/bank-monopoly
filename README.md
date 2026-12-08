@@ -1,7 +1,8 @@
 # Bank Monopoli (Cloudflare Workers + D1)
 
 ```
-public/            halaman (index.html) dan penghubung data (cf.js)
+public/            index.html, style.css (tampilan), theme.js (pilihan tema),
+                   app.js (logika), cf.js (penghubung data)
 src/               Worker: API (api.js) dan titik masuk (worker.js)
 schema.sql         tabel D1
 original.html      salinan versi claude.ai sebelum diubah (tidak ikut di-deploy)
