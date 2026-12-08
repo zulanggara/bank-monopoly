@@ -5,4 +5,4 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "bank-monopoli"
-database_id = "GANTI-DENGAN-ID-DARI-wrangler-d1-create"
+database_id = "df96867a-a00b-4cea-887e-2ab1d848169d"

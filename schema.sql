@@ -2,8 +2,8 @@ CREATE TABLE IF NOT EXISTS docs (
   path   TEXT PRIMARY KEY,
   col    TEXT NOT NULL,
   id     TEXT NOT NULL,
-  data   TEXT,              -- NULL = sudah dihapus
-  seq    INTEGER NOT NULL,  -- nomor urut perubahan, dipakai untuk sinkronisasi
+  data   TEXT,
+  seq    INTEGER NOT NULL,
   holder TEXT,
   until  INTEGER
 );
