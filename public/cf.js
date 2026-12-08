@@ -1,5 +1,6 @@
-/* Pengganti window.claude untuk Cloudflare Pages: API-nya sama (db, user, downloads),
-   jadi logika permainan tidak perlu diubah. Realtime memakai polling berbasis nomor urut. */
+/* Pengganti window.claude di Cloudflare: API-nya sama (db, user, downloads).
+   Perubahan didorong server lewat WebSocket; sync berbasis nomor urut hanya untuk
+   muatan awal, setelah tersambung ulang, dan sebagai cadangan. */
 (function () {
   'use strict';
   const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { return null; } };
@@ -7,11 +8,15 @@
   let device = store('bm-device');
   if (!/^[a-f0-9]{64}$/.test(device || '')) { device = hex(32); store('bm-device', device); }
 
-  async function api(route, body) {
+  function authHeaders(withBody) {
     const headers = { 'x-device': device };
     const key = store('bm-bank-key');
     if (key) headers['x-bank-key'] = encodeURIComponent(key);
-    if (body) headers['content-type'] = 'application/json';
+    if (withBody) headers['content-type'] = 'application/json';
+    return headers;
+  }
+  async function api(route, body) {
+    const headers = authHeaders(!!body);
     let res, data;
     try {
       res = await fetch('/api/' + route, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
@@ -24,6 +29,7 @@
   /* ---------- cache per koleksi + polling ---------- */
   const cols = new Map(); // path -> {docs: Map(id -> {seq,data}), since, ready, subs:Set}
   let timer = null, busy = false, again = false, offline = false;
+  let live = false, skew = 0; // skew = selisih jam perangkat dengan server
 
   const snapDoc = (id, data) => ({ id, exists: data != null, data: () => data == null ? undefined : structuredClone(data), metadata: { fromCache: false } });
 
@@ -69,6 +75,7 @@
       for (let i = 0; i < asked.length; i += 32) {
         const part = asked.slice(i, i + 32);
         const r = await api('sync', { q: part.map(([col, c]) => ({ col, since: c.since })) });
+        if (r.now) skew = r.now - Date.now();
         const touched = new Set();
         r.docs.forEach(d => { const c = apply(d); if (c) touched.add(c); });
         for (const [path, c] of part) {
@@ -81,14 +88,40 @@
       offline = false;
     } catch (e) { offline = true; }
     busy = false;
-    schedule(again ? 0 : offline ? 4000 : document.hidden ? 8000 : 1500);
+    schedule(again ? 0 : offline ? 4000 : live ? (document.hidden ? 120000 : 45000) : 2500);
     again = false;
   }
   function schedule(ms) { clearTimeout(timer); if (cols.size) timer = setTimeout(sync, ms); }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(0); });
-  window.addEventListener('online', () => schedule(0));
+  /* ---------- dorongan realtime ---------- */
+  let ws = null, retry = 1000, pinger = null;
+  function connect() {
+    if (ws) return;
+    try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }
+    catch (e) { return; }
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'auth', device, key: store('bm-bank-key') || '' }));
+      pinger = setInterval(() => ws && ws.readyState === 1 && ws.send('ping'), 25000);
+    };
+    ws.onmessage = e => {
+      if (e.data === 'pong') return;
+      const m = JSON.parse(e.data);
+      if (m.ready) { live = true; retry = 1000; schedule(0); return; } // ambil yang terlewat saat putus
+      const touched = new Set();
+      (m.docs || []).forEach(d => { const c = apply(d); if (c) touched.add(c); });
+      touched.forEach(notify);
+    };
+    ws.onclose = () => {
+      clearInterval(pinger); ws = null; live = false;
+      schedule(0);
+      setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
+    };
+  }
+  const wake = () => { if (!document.hidden) { connect(); schedule(0); } };
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('online', wake);
 
   function subscribe(path, sub) {
+    connect();
     let c = cols.get(path);
     if (!c) cols.set(path, c = { docs: new Map(), since: 0, ready: false, subs: new Set() });
     c.subs.add(sub);
@@ -115,6 +148,7 @@
       update: async data => { await write('update', { path, data }); },
       delete: async () => { await write('delete', { path }); },
       acquire: async o => ({ acquired: !!(await write('acquire', Object.assign({ path }, o))).acquired }),
+      release: async holder => { try { await fetch('/api/release', { method: 'POST', keepalive: true, headers: authHeaders(true), body: JSON.stringify({ path, holder }) }); } catch (e) {} },
       onSnapshot: next => subscribe(col, { docId: id, next }),
     };
   }
@@ -143,6 +177,14 @@
   window.claude = { use: async name => ({ db, user, downloads })[name] || null };
 
   window.BMCloud = {
+    now: () => Date.now() + skew,
+    /* periksa PIN pemain di server dan ikat slot ke perangkat ini */
+    async claim(rid, pid, h) {
+      const r = await api('claim', { rid, pid, h });
+      const c = apply(r.doc);
+      if (c) notify(c);
+      return r.ok ? null : r.msg;
+    },
     /* simpan kode bank di perangkat ini; true jika diterima server */
     async bankLogin(key) {
       store('bm-bank-key', key); me = null;

@@ -3,7 +3,7 @@
 ```
 public/            index.html, style.css (tampilan), theme.js (pilihan tema),
                    app.js (logika), cf.js (penghubung data)
-src/               Worker: API (api.js) dan titik masuk (worker.js)
+src/               Worker: API (api.js), siaran perubahan (hub.js), titik masuk (worker.js)
 schema.sql         tabel D1
 original.html      salinan versi claude.ai sebelum diubah (tidak ikut di-deploy)
 ```
@@ -43,12 +43,15 @@ npx wrangler@4 dev
 ## Cara main
 
 1. Game master buka halaman, tekan **Saya bank**, isi kode bank, lalu buat room.
-2. Bagikan QR dari tab **PIN**. Pemain memilih nama dan memasukkan PIN.
-3. Layar perangkat bank harus tetap menyala dan terbuka: transaksi pemain diproses di sana.
+2. Bagikan QR dari tab **PIN**. Pemain memilih nama dan memasukkan PIN (tidak perlu menunggu bank).
+3. Setiap pemain lewat START, bank menekan **Gaji** di kartunya. Putaran pemain itu bertambah satu.
+4. Layar perangkat bank sebaiknya tetap menyala dan terbuka: transaksi pemain diproses di sana.
 
 ## Yang perlu diketahui
 
 - Slot pemain terikat ke browser. Jika ganti HP atau hapus data browser, bank menekan **Lepas ikatan**.
 - Nama room, saldo, dan transaksi bisa dibaca siapa pun yang tahu alamat situs. PIN tidak.
-- Pembaruan masuk tiap ±1,5 detik. Paket gratis memberi 100.000 request per hari,
-  kira-kira 6 jam permainan dengan 7 perangkat terbuka.
+- Perubahan dikirim langsung ke semua perangkat lewat WebSocket (Durable Object, ada di paket gratis).
+  Tidak ada permintaan berulang; bila sambungan putus, halaman sementara kembali mengecek berkala.
+- Putaran tiap pemain dihitung dari gaji yang diterimanya (gaji yang dikoreksi tidak dihitung).
+- Riwayat penjara dicatat sejak versi ini; kejadian sebelumnya tidak ada catatannya.

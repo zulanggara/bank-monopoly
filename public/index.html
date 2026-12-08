@@ -116,10 +116,8 @@
       <button class="btn" type="button" data-logout>← Keluar</button><button class="btn" type="button" data-theme-open>Tema</button>
       <span class="chip" id="bProc" title="Status pemroses permintaan pemain"></span>
       <button class="btn" type="button" id="bTvBtn">Layar meja</button>
-      <div class="roundbox"><span class="eyebrow">Putaran</span><b class="num" id="bRound">0</b></div>
-      <button class="btn" type="button" id="bUndo">Koreksi<span class="long"> transaksi terakhir</span></button>
-      <button class="btn primary" type="button" id="bNextBtn">Putaran berikutnya →</button>
-    </div>
+            <button class="btn" type="button" id="bUndo">Koreksi<span class="long"> transaksi terakhir</span></button>
+          </div>
   </header>
   <div class="banner" id="bSample" hidden><b>Room contoh.</b> Data simulasi untuk mencoba fitur. Lihat PIN pemain di tab PIN.</div>
   <div class="banner warn" id="bEnded" hidden></div>
@@ -154,7 +152,7 @@
   <div class="main">
     <aside class="aside">
       <div class="panel">
-        <div class="phead"><h2>Kasir</h2><span class="muted small" id="fRound"></span></div>
+        <div class="phead"><h2>Kasir</h2></div>
         <form id="txForm" novalidate>
           <label for="fType">Jenis transaksi<select id="fType"></select></label>
           <div class="row2">
@@ -200,6 +198,8 @@
           <div class="phead"><h2 id="hDetail">Detail pemain</h2><button class="btn ghost sm" type="button" data-sheet-close>Tutup</button></div>
           <div class="selrow" id="bSel" style="margin-bottom:12px"></div>
           <div class="dstats" id="bDStats"></div>
+          <h3 style="margin-bottom:4px">Riwayat penjara</h3>
+          <div class="list" id="bJail" style="margin-bottom:16px"></div>
           <div class="charts2">
             <div><div class="eyebrow" style="margin-bottom:6px">Tren saldo, aset & kekayaan bersih</div><div class="cbox sm"><canvas id="cTrend"></canvas></div></div>
             <div><div class="eyebrow" style="margin-bottom:6px">Laba/rugi per putaran</div><div class="cbox sm"><canvas id="cPl"></canvas></div></div>
@@ -372,7 +372,7 @@
       <div style="min-width:0"><h1 id="pHello">Halo</h1><p id="pMeta"></p></div>
     </div>
     <div class="row" style="flex-wrap:nowrap">
-      <div class="roundbox"><span class="eyebrow">Put.</span><b class="num" id="pRound">0</b></div>
+      <div class="roundbox"><span class="eyebrow">Putaran</span><b class="num" id="pRound">0</b></div>
       <details class="menu" id="pMenu"><summary class="iconbtn" aria-label="Menu akun">⋯</summary>
         <div class="pop">
           <button class="btn" type="button" id="pSound" aria-pressed="true">Suara: aktif</button>
@@ -517,6 +517,7 @@
 
   <div class="ppane" data-pp="riwayat" hidden>
     <div class="kpi"><span class="eyebrow">Laba/rugi sejak awal</span><span class="v num" id="pkPl"></span><span class="d" id="pkPlD"></span></div>
+    <section class="panel"><div class="phead"><h2>Riwayat penjara</h2></div><div class="list" id="pJail"></div></section>
     <section class="panel" aria-labelledby="hMyTx">
         <div class="phead"><h2 id="hMyTx">Riwayat transaksi</h2></div>
         <div class="tablewrap"><table><thead><tr><th>Ref</th><th>Put.</th><th>Jenis</th><th>Dari / ke</th><th>Keterangan</th><th class="amt">Mutasi</th></tr></thead><tbody id="pLedger"></tbody></table></div>
@@ -542,8 +543,7 @@
   </header>
   <div class="tv">
     <div class="stack" style="gap:18px">
-      <div class="panel"><div class="eyebrow">Putaran</div><div class="tvbig num" id="tRound">0</div></div>
-      <div class="panel"><div class="eyebrow">Kas bank</div><div class="tvbig num" id="tBank"></div></div>
+            <div class="panel"><div class="eyebrow">Kas bank</div><div class="tvbig num" id="tBank"></div></div>
       <div class="panel" id="tAucWrap" hidden><div class="eyebrow">Lelang berlangsung</div><div id="tAuc" style="font-size:clamp(1rem,2vw,1.5rem);font-weight:700;margin-top:6px"></div></div>
       <div><div class="eyebrow" style="margin-bottom:8px">Peringkat kekayaan</div><div class="tvrank" id="tRank"></div></div>
     </div>

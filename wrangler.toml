@@ -10,3 +10,11 @@ binding = "ASSETS"
 binding = "DB"
 database_name = "bank-monopoli"
 database_id = "df96867a-a00b-4cea-887e-2ab1d848169d"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]

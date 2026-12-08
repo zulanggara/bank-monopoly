@@ -232,27 +232,31 @@ let baseTx=false, baseSt=false, deepDone=false;
 let soundOn=(()=>{try{return localStorage.getItem('bm-sound')!=='0'}catch(e){return true}})();
 
 /* ======================= compute ======================= */
-function txSort(a,b){return (a.r-b.r)||(a.at-b.at)||(a.id<b.id?-1:1)}
+function txSort(a,b){return (a.at-b.at)||(a.id<b.id?-1:1)}
+/* Putaran tiap pemain = berapa kali ia menerima gaji (yang tidak dikoreksi).
+   lapHist[pid] = posisi keuangan di awal dan setiap selesai satu putaran; hist = lapHist + kondisi kini. */
 function compute(){
-  const R=M.round||0,P={},hist={},flows=[];
-  M.players.forEach(p=>{P[p.id]={cash:0,asset:0,debt:0};hist[p.id]=[]});
-  const txs=TX.slice().sort(txSort);let k=0;
-  for(let r=0;r<=R;r++){
-    const f={out:0,in:0};
-    while(k<txs.length&&(txs[k].r||0)<=r){
-      const t=txs[k++];
-      if(t.from===BANK)f.out+=t.amount;else if(P[t.from])P[t.from].cash-=t.amount;
-      if(t.to===BANK)f.in+=t.amount;else if(P[t.to])P[t.to].cash+=t.amount;
-      for(const pid in (t.fx||{})){if(P[pid]){P[pid].asset+=t.fx[pid].a||0;P[pid].debt+=t.fx[pid].d||0}}
-    }
-    flows.push(f);
-    M.players.forEach(p=>{const x=P[p.id];hist[p.id].push({cash:x.cash,asset:x.asset,debt:x.debt,nw:x.cash+x.asset-x.debt})});
+  const P={},laps={},lapHist={},lapOf={},timeline=[];
+  const snap=x=>({cash:x.cash,asset:x.asset,debt:x.debt,nw:x.cash+x.asset-x.debt});
+  M.players.forEach(p=>{P[p.id]={cash:0,asset:0,debt:0};laps[p.id]=0;lapHist[p.id]=[snap(P[p.id])]});
+  let circ=0;
+  for(const t of TX.slice().sort(txSort)){
+    if(P[t.from]){P[t.from].cash-=t.amount;circ-=t.amount}
+    if(P[t.to]){P[t.to].cash+=t.amount;circ+=t.amount}
+    for(const pid in (t.fx||{})){if(P[pid]){P[pid].asset+=t.fx[pid].a||0;P[pid].debt+=t.fx[pid].d||0}}
+    if(t.type==='modal'&&P[t.to])lapHist[t.to][0]=snap(P[t.to]);
+    if(t.type==='gaji'&&!t.reversed&&P[t.to]){laps[t.to]++;lapHist[t.to].push(snap(P[t.to]))}
+    lapOf[t.id]={[t.from]:laps[t.from],[t.to]:laps[t.to]};
+    timeline.push({at:t.at,bank:M.bankTotal-circ});
   }
-  const cu=M.players.map(p=>{const x=P[p.id];return{p,cash:x.cash,asset:x.asset,debt:x.debt,nw:x.cash+x.asset-x.debt}});
-  const circ=cu.reduce((s,x)=>s+x.cash,0);
-  const bankHist=[];for(let r=0;r<=R;r++)bankHist.push(M.bankTotal-M.players.reduce((s,p)=>s+hist[p.id][r].cash,0));
-  return{R,cur:cu,hist,flows,circ,bank:M.bankTotal-circ,bankHist,asset:cu.reduce((s,x)=>s+x.asset,0),debt:cu.reduce((s,x)=>s+x.debt,0)};
+  const cu=M.players.map(p=>Object.assign({p},snap(P[p.id])));
+  const hist={};M.players.forEach(p=>hist[p.id]=[...lapHist[p.id],snap(P[p.id])]);
+  return{cur:cu,hist,lapHist,laps,lapOf,timeline,maxLap:Math.max(0,...Object.values(laps)),circ,bank:M.bankTotal-circ,asset:cu.reduce((s,x)=>s+x.asset,0),debt:cu.reduce((s,x)=>s+x.debt,0)};
 }
+const lapNames=n=>Array.from({length:n+1},(_,i)=>i===0?'Awal':'P'+i);
+/* putaran saat transaksi terjadi, dilihat dari pemain yang terlibat */
+const lapCell=(t,pid)=>{const id=pid||(t.from!==BANK?t.from:t.to);return C.lapOf[t.id]?.[id]??'–'};
+function bestLap(pid){const h=C.lapHist[pid];return h.reduce((b,v,i)=>i&&v.nw-h[i-1].nw>b.v?{v:v.nw-h[i-1].nw,r:i}:b,{v:-Infinity,r:0})}
 const me=pid=>C.cur.find(x=>x.p.id===pid);
 const pOf=pid=>M?.players.find(p=>p.id===pid);
 const nameOf=id=>id===BANK?'Bank':(pOf(id)?.name||'Pemain dihapus');
@@ -267,7 +271,7 @@ function status(x){
   return['Aman','ok'];
 }
 const sortedAssets=()=>AS.slice().sort((a,b)=>(a.order||0)-(b.order||0)||a.name.localeCompare(b.name));
-const salaryTx=(pid,r)=>TX.find(t=>t.type==='gaji'&&t.to===pid&&t.r===r&&!t.reversed);
+const lastSalary=pid=>TX.filter(t=>t.type==='gaji'&&t.to===pid&&!t.reversed).sort(txSort).pop();
 const fineOf=()=>M.fine??Math.round(50*((M.salary||200)/200));
 const scaleOf=()=>(M.salary||0)>0?M.salary/200:M.start/1500;
 function rentEarned(aid){return TX.filter(t=>t.type==='sewa'&&t.aid===aid&&!t.reversed).reduce((s,t)=>s+t.amount,0)}
@@ -445,7 +449,7 @@ function enterRoom(s){
   M=rooms.find(r=>r.id===s.rid)||null;
   const onErr=e=>toast('Koneksi data terputus ('+e.code+'). Muat ulang halaman.');
   if(!M)roomDoc(s.rid).get().then(d=>{if(d.exists){M=Object.assign({id:d.id},d.data());schedule()}else{toast('Room tidak ditemukan');logout()}});
-  const sub=(name,fn)=>unsub.push(col(name,s.rid).onSnapshot(snap=>{fn(snap);loaded[name]=true;schedule()},onErr));
+  const sub=(name,fn)=>unsub.push(col(name,s.rid).onSnapshot(snap=>{fn(snap);loaded[name]=true;schedule();if(session?.role==='bank')kick()},onErr));
   sub('tx',snap=>{TX=snap.docs.map(d=>Object.assign({id:d.id},d.data()));onTxChanges(snap)});
   sub('assets',snap=>{AS=snap.docs.map(d=>Object.assign({id:d.id},d.data()))});
   sub('offers',snap=>{OF=snap.docs.map(d=>Object.assign({id:d.id},d.data()))});
@@ -475,18 +479,18 @@ function render(){
   if(session.role==='player'){const p=pOf(session.pid);if(!p||p.uid!==UID){toast(p?'Slot pemain ini dilepas oleh bank. Masuk lagi dengan PIN.':'Anda tidak lagi terdaftar di room ini');logout();return}}
   C=compute();
   if(view==='table')renderTable();
-  else if(session.role==='bank'){renderBank();if(holding)processQueue()}
+  else if(session.role==='bank')renderBank();
   else{renderPlayer();notifyPlayer()}
 }
 async function writeTx(doc,patches,by){
   for(const p of (patches||[]))await col('assets').doc(p.aid).update(p.patch);
   const ref=col('tx').doc();
-  await ref.set(Object.assign({at:Date.now(),r:M.round||0,note:'',fx:{},by:by||'bank'},doc));
+  await ref.set(Object.assign({at:BMCloud.now(),note:'',fx:{},by:by||'bank'},doc));
   return ref.id;
 }
 const errMsg=x=>x?.code==='quota_exceeded'?'Penyimpanan penuh. Hapus room lama lalu coba lagi.':x?.code==='invalid_argument'?'Akses ditolak untuk perubahan ini.':'Gagal menyimpan ('+(x?.code||'error')+'). Coba lagi.';
 const lockedMsg='Permainan sudah diakhiri. Lanjutkan permainan dari tab Pengaturan untuk mencatat transaksi.';
-const bankOnline=()=>!!LOCK&&Date.now()-(LOCK.beat||0)<30000;
+const bankOnline=()=>!!LOCK&&BMCloud.now()-(LOCK.beat||0)<50000;
 
 /* ======================= player → bank requests ======================= */
 let reqChain=Promise.resolve();
@@ -495,14 +499,13 @@ function writeMyReq(mut){reqChain=reqChain.then(async()=>{const items=Object.ass
 async function request(op,args,h){
   if(!UID)return'Server tidak bisa dihubungi. Muat ulang halaman.';
   const id=Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-  const item={rid:session?.rid||args.rid,op,args:Object.assign({},args,h?{h}:{}),at:Date.now()};
-  try{
-    await new Promise((res,rej)=>{writeMyReq(items=>{items[id]=item}).then(res,rej)});
-  }catch(e){return'Permintaan tidak bisa dikirim. Periksa koneksi lalu coba lagi.'}
-  return await new Promise(res=>{
-    const t=setTimeout(()=>{pendingReq.delete(id);res(bankOnline()?'Bank belum menjawab. Permintaan tetap dalam antrean.':'Meja bank sedang tidak aktif. Permintaan disimpan dan diproses saat bank membuka room.')},bankOnline()?20000:4000);
-    pendingReq.set(id,r=>{clearTimeout(t);res(r.ok?null:(r.msg||'Ditolak bank.'))});
-  });
+  const item={rid:session?.rid||args.rid,op,args:Object.assign({},args,h?{h}:{}),at:BMCloud.now()};
+  // pasang penerima jawaban SEBELUM mengirim, supaya jawaban cepat tidak terlewat
+  let finish;const answer=new Promise(res=>finish=res);
+  pendingReq.set(id,r=>finish(r.ok?null:(r.msg||'Ditolak bank.')));
+  await writeMyReq(items=>{items[id]=item});
+  const t=setTimeout(()=>{pendingReq.delete(id);finish(bankOnline()?'Bank belum menjawab. Permintaan tetap dalam antrean.':'Meja bank sedang tidak aktif. Permintaan disimpan dan diproses saat bank membuka room.')},bankOnline()?25000:6000);
+  const result=await answer;clearTimeout(t);return result;
 }
 const seenResult=new Set();
 function onResult(r){
@@ -514,18 +517,37 @@ function onResult(r){
 }
 
 /* ======================= bank: request processor ======================= */
+let lockRef=null,lastLease=0,renewLease=null;
 function startProcessor(rid){
-  const lockRef=db.doc('rooms/'+rid+'/lock/proc');
-  const beat=async()=>{const had=holding;try{const r=await lockRef.acquire({holder:TAB,ttlMs:20000,data:{beat:Date.now()}});holding=!!r.acquired;if(holding)await lockRef.update({beat:Date.now()});if(holding!==had)schedule()}catch(e){holding=false}};
-  beat();leaseTimer=setInterval(beat,8000);
-  unsub.push(db.collection('req').onSnapshot(snap=>{REQ=snap.docs.map(d=>({uid:d.id,items:d.data().items||{}}));schedule()},()=>{}));
-  unsub.push(col('done',rid).onSnapshot(snap=>{snap.docs.forEach(d=>DONE.add(d.id));schedule()},()=>{}));
+  const ref=lockRef=db.doc('rooms/'+rid+'/lock/proc');lastLease=0;
+  const beat=async()=>{
+    if(holding&&Date.now()-lastLease<14000)return;
+    const had=holding;
+    try{const r=await ref.acquire({holder:TAB,ttlMs:40000,data:{beat:BMCloud.now()}});if(ref!==lockRef)return;holding=!!r.acquired;if(holding)lastLease=Date.now()}catch(e){holding=false}
+    if(holding!==had){schedule();kick()}
+  };
+  renewLease=beat;beat();leaseTimer=setInterval(beat,3000);
+  keepAwake();
+  unsub.push(db.collection('req').onSnapshot(snap=>{REQ=snap.docs.map(d=>({uid:d.id,items:d.data().items||{}}));loaded.req=true;kick();schedule()},()=>{}));
+  unsub.push(col('done',rid).onSnapshot(snap=>{snap.docs.forEach(d=>DONE.add(d.id));loaded.done=true;kick();schedule()},()=>{}));
 }
-function stopProcessor(){if(leaseTimer)clearInterval(leaseTimer);leaseTimer=null;holding=false;REQ=[];DONE=new Set()}
-const PIN_OPS=['sewa','transfer','tukar','offer_approve','gadai','tebus','denda','pin','claim'];
-const pinFails={},slotFails={};
+function stopProcessor(){
+  if(leaseTimer)clearInterval(leaseTimer);leaseTimer=null;
+  if(holding&&lockRef)lockRef.release(TAB);
+  lockRef=null;renewLease=null;holding=false;REQ=[];DONE=new Set();wake?.release().catch(()=>{});wake=null;
+}
+window.addEventListener('pagehide',()=>{if(holding&&lockRef){lockRef.release(TAB);holding=false}});
+/* layar perangkat bank dijaga tetap menyala */
+let wake=null;
+async function keepAwake(){try{if(!wake&&navigator.wakeLock&&!document.hidden){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>wake=null)}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(leaseTimer)keepAwake()});
+let kickTimer=null;
+function kick(){if(!kickTimer)kickTimer=setTimeout(()=>{kickTimer=null;processQueue()},0)}
+const PIN_OPS=['sewa','transfer','tukar','offer_approve','gadai','tebus','denda','pin'];
+const pinFails={};
 async function processQueue(){
-  if(procBusy||!holding||!M||!loaded.tx||!loaded.assets||!loaded.state||!loaded.offers||!loaded.auctions)return;
+  if(procBusy||!holding||!M||!loaded.tx||!loaded.assets||!loaded.state||!loaded.offers||!loaded.auctions||!loaded.done||!loaded.req)return;
+  if(Date.now()-lastLease>30000){await renewLease?.();if(!holding||procBusy)return}
   const todo=[];
   for(const d of REQ)for(const[id,it]of Object.entries(d.items))if(/^[a-z0-9]{6,32}$/.test(id)&&it&&it.rid===M.id&&!DONE.has(d.uid+'__'+id))todo.push({uid:d.uid,id,it});
   if(!todo.length)return;
@@ -538,29 +560,16 @@ async function processQueue(){
       const key=t.uid+'__'+t.id;
       try{await col('done').doc(key).set({uid:t.uid,reqId:t.id,op:t.it.op,ok:!!res.ok,msg:res.msg||'',at:Date.now(),pid:res.pid||null})}catch(e){}
       DONE.add(key);
-      await new Promise(r=>setTimeout(r,250)); // let snapshots catch up before validating the next one
     }
-  }finally{procBusy=false;schedule()}
+  }finally{procBusy=false;schedule();kick()}
 }
 async function handleRequest(uid,it){
   const op=it.op,a=it.args||{};
-  if(Date.now()-(it.at||0)>10*60*1000)return{ok:false,msg:'Permintaan kedaluwarsa.'};
-  // claim binds this Claude account to a player slot
-  if(op==='claim'){
-    const p=pOf(a.pid);if(!p)return{ok:false,msg:'Pemain tidak ditemukan.'};
-    if(p.uid&&p.uid!==uid)return{ok:false,msg:'Slot '+p.name+' sudah dipakai perangkat lain. Minta bank melepasnya.'};
-    const other=M.players.find(x=>x.uid===uid&&x.id!==p.id);if(other)return{ok:false,msg:'Perangkat ini sudah terikat ke '+other.name+' di room ini.'};
-    const f=pinFails[uid]||{n:0,until:0};if(Date.now()<f.until)return{ok:false,msg:'Terlalu banyak PIN salah. Coba lagi sebentar lagi.'};
-    const sf=slotFails[p.id]||(slotFails[p.id]={n:0,until:0});if(Date.now()<sf.until)return{ok:false,msg:'Slot ini dikunci sementara karena terlalu banyak PIN salah.'};
-    if(!PINS[p.id]||PINS[p.id].h!==a.h){if(++sf.n>=10){sf.until=Date.now()+300000;sf.n=0}f.n++;if(f.n>=5){f.until=Date.now()+60000;f.n=0}pinFails[uid]=f;return{ok:false,msg:'PIN salah.'}}
-    pinFails[uid]={n:0,until:0};
-    if(p.uid!==uid)await roomDoc(M.id).update({players:M.players.map(x=>x.id===p.id?Object.assign({},x,{uid}):x)});
-    return{ok:true,msg:'Masuk sebagai '+p.name,pid:p.id};
-  }
+  if(BMCloud.now()-(it.at||0)>10*60*1000)return{ok:false,msg:'Permintaan kedaluwarsa.'};
   const p=M.players.find(x=>x.uid===uid);
   if(!p)return{ok:false,msg:'Perangkat ini belum terikat ke pemain mana pun.'};
   const pid=p.id;
-  if(PIN_OPS.includes(op)&&op!=='claim'){
+  if(PIN_OPS.includes(op)){
     const f=pinFails[uid]||{n:0,until:0};if(Date.now()<f.until)return{ok:false,msg:'Terlalu banyak PIN salah. Coba lagi sebentar lagi.'};
     const need=op==='pin'?a.old:a.h;
     if(!(op==='tukar'&&!a.needPin)&&(!PINS[pid]||PINS[pid].h!==need)){f.n++;if(f.n>=5){f.until=Date.now()+60000;f.n=0}pinFails[uid]=f;return{ok:false,msg:op==='pin'?'PIN lama salah.':'PIN salah.'}}
@@ -632,7 +641,7 @@ async function handleRequest(uid,it){
     }
     case'denda':{
       if(!inJail(pid))return{ok:false,msg:'Anda tidak sedang di penjara.'};const fine=fineOf();if(me(pid).cash<fine)return{ok:false,msg:'Saldo tidak cukup.'};
-      await writeTx({type:'denda_penjara',from:pid,to:BANK,amount:fine,note:'Keluar penjara'},[],pid);await col('state').doc(pid).set(Object.assign({},ST[pid]||{},{jail:false}));return{ok:true,msg:'Bebas dari penjara'};
+      await writeTx({type:'denda_penjara',from:pid,to:BANK,amount:fine,note:'Keluar penjara'},[],pid);await col('state').doc(pid).set(jailState(pid,false,'denda'));return{ok:true,msg:'Bebas dari penjara'};
     }
   }
   return{ok:false,msg:'Permintaan tidak dikenal.'};
@@ -644,7 +653,7 @@ function renderLobby(){
   const list=rooms.slice().sort((a,b)=>(b.created||0)-(a.created||0));
   $('#roomCount').textContent=list.length?list.length+' room':'';
   $('#rooms').innerHTML=list.length?list.map(r=>{const k=CUR[r.cur]||CUR.USD,mine=UID&&(r.players||[]).find(p=>p.uid===UID);return `<article class="rcard">
-    <div class="rhead"><div style="min-width:0"><h3>${esc(r.name)}</h3><div class="muted small">Putaran ${r.round||0}${r.ended?' · selesai':''}${r.sample?' · data contoh':''}</div></div><span class="cur">${k.sym} ${esc(r.cur)}</span></div>
+    <div class="rhead"><div style="min-width:0"><h3>${esc(r.name)}</h3><div class="muted small">${(r.players||[]).length} pemain${r.ended?' · selesai':''}${r.sample?' · data contoh':''}</div></div><span class="cur">${k.sym} ${esc(r.cur)}</span></div>
     <div class="tokens">${(r.players||[]).map(p=>`<span class="tk" style="--pc:${pc(p)}"><i></i>${esc(p.name)}${p.uid&&p.uid===UID?' (Anda)':''}</span>`).join('')}</div>
     <div class="row"><button class="btn primary sm" type="button" data-login="player" data-rid="${esc(r.id)}">${mine?'Lanjut sebagai '+esc(mine.name):'Masuk sebagai pemain'}</button>${isAdmin?`<button class="btn sm" type="button" data-login="bank" data-rid="${esc(r.id)}">Masuk sebagai bank</button>`:''}</div>
   </article>`}).join(''):`<div class="empty">Belum ada room.${isAdmin?' Buat room pertama di panel <b>Buat room baru</b>.':' Tunggu bank membuat room.'}</div>`;
@@ -678,16 +687,9 @@ function openLogin(rid,role){
         fails[key]={n:0,until:0};
         enterRoom({rid:r.id,role,pid:null,h,k:await bankKey(r.id,pin)});return;
       }
-      showErr(err,'Menunggu verifikasi dari meja bank…');
-      try{const ld=await db.doc('rooms/'+r.id+'/lock/proc').get();LOCK=ld.exists?ld.data():null}catch(x){LOCK=null}
-      const tmp=col('done',r.id).where('uid','==',UID).onSnapshot(snap=>snap.docs.forEach(x=>onResult(x.data())),()=>{});
-      const saved=session;session={rid:r.id,role:'pending',pid};M=r;
-      const m=await request('claim',{pid,rid:r.id},h);
-      session=saved;if(!saved)M=null;tmp();
-      if(m){if(m==='PIN salah.'){f.n++;if(f.n>=5){f.until=Date.now()+30000;f.n=0}fails[key]=f}return showErr(err,m),false}
-      fails[key]={n:0,until:0};
-      // wait until the binding is visible in the room snapshot
-      for(let i=0;i<20&&!(rooms.find(x=>x.id===r.id)?.players||[]).some(p=>p.id===pid&&p.uid===UID);i++)await new Promise(z=>setTimeout(z,250));
+      showErr(err,'Memeriksa PIN…');
+      let m;try{m=await BMCloud.claim(r.id,pid,h)}catch(x){m='Server tidak bisa dihubungi. Periksa koneksi lalu coba lagi.'}
+      if(m)return showErr(err,m),false;
       enterRoom({rid:r.id,role:'player',pid});
     }},{label:'Batal',cls:'ghost'}]});
 }
@@ -787,7 +789,7 @@ function onTxChanges(snap){
       dialog({title:credit?'Uang masuk':'Uang keluar',auto:4500,
         html:`<div class="amount num ${credit?'in':'out'}">${credit?'+':'−'}${esc(fmt(t.amount))}</div>
         <p>${esc(TYPES[t.type]?.l||t.type)} ${credit?'dari':'ke'} <b>${esc(nameOf(other))}</b>${t.note?' · '+esc(t.note):''}</p>
-        <p class="muted small num">${refOf(t.id)} · putaran ${t.r}</p>`,actions:[{label:'Oke',cls:'primary'}]});
+        <p class="muted small num">${refOf(t.id)}</p>`,actions:[{label:'Oke',cls:'primary'}]});
     }else if(t.by&&t.by!=='bank'){toast(nameOf(t.by)+': '+(TYPES[t.type]?.l||t.type)+' '+fmt(t.amount))}
   }
 }
@@ -963,7 +965,6 @@ function sparkSvg(arr,color){
   const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' '),last=pts[pts.length-1];
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d} L${last[0]} ${h} L${pad} ${h} Z" fill="${color}" fill-opacity=".12" stroke="none"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/><circle cx="${last[0]}" cy="${last[1]}" r="3" fill="${color}"/></svg>`;
 }
-const labels=()=>Array.from({length:C.R+1},(_,i)=>i===0?'Awal':'P'+i);
 function themeChart(){Chart.defaults.font.family=css('--f-body')||'system-ui';Chart.defaults.font.size=12;Chart.defaults.color=css('--muted');Chart.defaults.borderColor=css('--line')}
 function baseOpts(extra={}){
   return Object.assign({responsive:true,maintainAspectRatio:false,animation:{duration:reduce()?0:300},interaction:{mode:'index',intersect:false},
@@ -980,7 +981,7 @@ function mk(id,cfg){
 function noChart(ids){ids.forEach(id=>{const c=document.getElementById(id);if(c&&c.parentElement)c.parentElement.innerHTML='<p class="muted" style="padding:20px">Grafik tidak dapat dimuat. Periksa koneksi lalu muat ulang halaman.</p>'})}
 function personalCharts(pid,trendId,plId){
   const p=pOf(pid);if(!p)return;
-  const h=C.hist[pid],col=css('--p'+p.c),L=labels();
+  const h=C.hist[pid],col=css('--p'+p.c),L=[...lapNames(C.laps[pid]),'Kini'];
   mk(trendId,{type:'line',data:{labels:L,datasets:[
     {label:'Kekayaan bersih',data:h.map(v=>v.nw),borderColor:css('--fg'),backgroundColor:css('--fg'),borderWidth:2.5,tension:.3,pointRadius:0,pointHoverRadius:4},
     {label:'Saldo',data:h.map(v=>v.cash),borderColor:col,backgroundColor:col+'22',fill:true,borderWidth:2,tension:.3,pointRadius:0,pointHoverRadius:4},
@@ -992,7 +993,7 @@ function personalCharts(pid,trendId,plId){
 }
 function standings(){
   return [...C.cur].sort((a,b)=>b.nw-a.nw).map((x,i)=>{
-    const h=C.hist[x.p.id];let best={v:-Infinity,r:0};h.forEach((v,j)=>{if(j&&v.nw-h[j-1].nw>best.v)best={v:v.nw-h[j-1].nw,r:j}});
+    const best=bestLap(x.p.id);
     return{rank:i+1,x,assets:AS.filter(a=>a.owner===x.p.id).length,pl:x.nw-M.start,best};
   });
 }
@@ -1003,14 +1004,14 @@ function finalHtml(){
   const rentTotal=TX.filter(t=>t.type==='sewa'&&!t.reversed).reduce((s,t)=>s+t.amount,0);
   return `<div class="dstats">
       <div class="dstat"><span>Pemenang</span><b>${esc(st[0]?.x.p.name||'–')}</b></div>
-      <div class="dstat"><span>Putaran dimainkan</span><b class="num">${M.round||0}</b></div>
+      <div class="dstat"><span>Putaran terjauh</span><b class="num">${C.maxLap}</b></div>
       <div class="dstat"><span>Putaran terbaik</span><b>${bestRound.r?esc(bestRound.n)+' · P'+bestRound.r+' '+fmtS(bestRound.v):'–'}</b></div>
       <div class="dstat"><span>Aset paling cuan</span><b>${topAsset&&topAsset.e?esc(topAsset.a.name)+' · '+fmt(topAsset.e):'–'}</b></div>
       <div class="dstat"><span>Total sewa dibayar</span><b class="num">${fmt(rentTotal)}</b></div>
       <div class="dstat"><span>Transaksi</span><b class="num">${TX.filter(t=>t.type!=='modal').length}</b></div>
     </div>
-    <div class="tablewrap"><table><thead><tr><th>#</th><th>Pemain</th><th class="amt">Kekayaan bersih</th><th class="amt">Saldo</th><th class="amt">Aset</th><th class="amt">Utang</th><th class="amt">Laba/rugi</th><th>Status</th></tr></thead><tbody>
-    ${st.map(s=>`<tr><td class="num">${s.rank}</td><td>${whoHtml(s.x.p.id)}</td><td class="amt num"><b>${fmt(s.x.nw)}</b></td><td class="amt num">${fmt(s.x.cash)}</td><td class="amt num">${fmt(s.x.asset)} · ${s.assets}</td><td class="amt num">${fmt(s.x.debt)}</td><td class="amt num ${s.pl>=0?'in':'out'}">${fmtS(s.pl)}</td><td>${isOut(s.x.p.id)?'<span class="chip bad">Bangkrut</span>':''}</td></tr>`).join('')}
+    <div class="tablewrap"><table><thead><tr><th>#</th><th>Pemain</th><th class="amt">Putaran</th><th class="amt">Kekayaan bersih</th><th class="amt">Saldo</th><th class="amt">Aset</th><th class="amt">Utang</th><th class="amt">Laba/rugi</th><th>Status</th></tr></thead><tbody>
+    ${st.map(s=>`<tr><td class="num">${s.rank}</td><td>${whoHtml(s.x.p.id)}</td><td class="amt num">${C.laps[s.x.p.id]}</td><td class="amt num"><b>${fmt(s.x.nw)}</b></td><td class="amt num">${fmt(s.x.cash)}</td><td class="amt num">${fmt(s.x.asset)} · ${s.assets}</td><td class="amt num">${fmt(s.x.debt)}</td><td class="amt num ${s.pl>=0?'in':'out'}">${fmtS(s.pl)}</td><td>${isOut(s.x.p.id)?'<span class="chip bad">Bangkrut</span>':''}</td></tr>`).join('')}
     </tbody></table></div>`;
 }
 
@@ -1019,13 +1020,13 @@ const csvCell=v=>{const s=String(v??'');return /[",\n;]/.test(s)?'"'+s.replace(/
 async function saveFile(filename,data){if(!dl)return;try{await dl.save({filename,data});toast('File siap disimpan')}catch(e){if(e?.code!=='declined')toast('Gagal mengunduh ('+(e?.code||'error')+')')}}
 const slug=()=>(M.name||'room').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 $('#dlLedger').addEventListener('click',()=>{
-  const rows=[['ref','putaran','waktu','jenis','dari','ke','jumlah','keterangan','status']];
-  TX.slice().sort(txSort).forEach(t=>rows.push([refOf(t.id),t.r,new Date(t.at).toISOString(),TYPES[t.type]?.l||t.type,nameOf(t.from),nameOf(t.to),t.amount,t.note||'',t.reversed?'dikoreksi':'']));
+  const rows=[['ref','putaran_dari','putaran_ke','waktu','jenis','dari','ke','jumlah','keterangan','status']];
+  TX.slice().sort(txSort).forEach(t=>rows.push([refOf(t.id),C.lapOf[t.id]?.[t.from]??'',C.lapOf[t.id]?.[t.to]??'',new Date(t.at).toISOString(),TYPES[t.type]?.l||t.type,nameOf(t.from),nameOf(t.to),t.amount,t.note||'',t.reversed?'dikoreksi':'']));
   saveFile('buku-besar-'+slug()+'.csv',rows.map(r=>r.map(csvCell).join(',')).join('\n'));
 });
 $('#dlFinal').addEventListener('click',()=>{
-  const rows=[['peringkat','pemain','kekayaan_bersih','saldo','nilai_aset','jumlah_aset','utang','laba_rugi']];
-  standings().forEach(s=>rows.push([s.rank,s.x.p.name,s.x.nw,s.x.cash,s.x.asset,s.assets,s.x.debt,s.pl]));
+  const rows=[['peringkat','pemain','putaran','kekayaan_bersih','saldo','nilai_aset','jumlah_aset','utang','laba_rugi']];
+  standings().forEach(s=>rows.push([s.rank,s.x.p.name,C.laps[s.x.p.id],s.x.nw,s.x.cash,s.x.asset,s.assets,s.x.debt,s.pl]));
   saveFile('klasemen-'+slug()+'.csv',rows.map(r=>r.map(csvCell).join(',')).join('\n'));
 });
 $('#dlChart').addEventListener('click',async()=>{const c=charts.cAll;if(!c)return;const blob=await (await fetch(c.toBase64Image('image/png',1))).blob();saveFile('grafik-'+allTab+'-'+slug()+'.png',blob)});
@@ -1044,10 +1045,9 @@ function renderBank(){
   $('#bSample').hidden=!M.sample;
   $('#bName').textContent=M.name;$('#bSeal').textContent=cur().sym;
   $('#bMeta').textContent=`Bank · ${M.players.length} pemain · modal ${fmt(M.start)} · gaji ${fmt(M.salary)}/putaran · ${M.cur}`;
-  $('#bRound').textContent=M.round||0;$('#fRound').textContent='Dicatat di putaran '+(M.round||0);
   $('#bEnded').hidden=!ended();$('#bEnded').innerHTML=ended()?'<b>Permainan sudah diakhiri.</b> Transaksi dikunci. Lihat tab Ringkasan akhir, atau lanjutkan permainan dari tab Pengaturan.':'';
   $('#bAkhirTab').hidden=!ended();if(!ended()&&bTab==='akhir')setBTab('pemain');
-  $('#bNextBtn').disabled=ended();
+  
   $('#bUndo').disabled=!lastReversible();
   const pend=OF.filter(o=>ACTIVE.includes(o.status)).length+(activeAuction()?1:0);
   $('#bLelangBadge').hidden=!pend;$('#bLelangBadge').textContent=pend;
@@ -1077,34 +1077,34 @@ function bSummary(){
   if(scale>0&&Number.isInteger(scale)){let rem=Math.max(0,C.bank);
     $('#bNotes').innerHTML=NOTE_BASE.map((b,i)=>{const d=b*scale,q=Math.floor(rem/d);rem-=q*d;return q?`<span class="note" style="background:var(--n${i})">${q} × ${compact(d)}</span>`:''}).join('');$('#bNotes').hidden=false}
   else $('#bNotes').hidden=true;
-  const prevCirc=C.R>0?M.bankTotal-C.bankHist[C.R-1]:C.circ;
-  $('#kCirc').textContent=fmt(C.circ);$('#kCircD').textContent=C.R>0?fmtS(C.circ-prevCirc)+' dibanding putaran '+(C.R-1):M.players.length+' pemain';
+  $('#kCirc').textContent=fmt(C.circ);$('#kCircD').textContent=M.players.length+' pemain';
   $('#kAsset').textContent=fmt(C.asset);$('#kAssetD').textContent=AS.filter(a=>a.owner).length+' dari '+AS.length+' aset sudah dimiliki';
   $('#kDebt').textContent=fmt(C.debt);const nd=AS.filter(a=>a.mortgaged).length;$('#kDebtD').textContent=nd?nd+' aset sedang digadai':'Tidak ada gadai aktif';
   const rc=reconcile();$('#kRec').innerHTML=rc.ok?'<span class="chip ok">Seimbang</span>':'<span class="chip bad">Ada selisih</span>';
   $('#kRecD').textContent=rc.ok?'Saldo, aset, dan gadai cocok dengan buku besar':'Periksa tab Buku besar';
 }
 function bPlayers(){
-  const sorted=[...C.cur].sort((a,b)=>b.nw-a.nw),r=M.round||0;
-  $('#bPlayers').innerHTML=sorted.map((x,i)=>{const pid=x.p.id,[st,cls]=status(x),pl=x.nw-M.start,na=AS.filter(a=>a.owner===pid).length,paid=salaryTx(pid,r),out=isOut(pid),jail=inJail(pid);
+  const sorted=[...C.cur].sort((a,b)=>b.nw-a.nw);
+  $('#bPlayers').innerHTML=sorted.map((x,i)=>{const pid=x.p.id,[st,cls]=status(x),pl=x.nw-M.start,na=AS.filter(a=>a.owner===pid).length,laps=C.laps[pid],jails=(ST[pid]?.jailLog||[]).length,out=isOut(pid),jail=inJail(pid);
     return `<article class="pcard ${pid===selB?'sel':''} ${out?'dead':''}" style="--pc:${pc(x.p)}">
       <button type="button" class="phit" data-pb="${pid}" aria-label="Lihat detail ${esc(x.p.name)}">
-        <div class="prow"><span class="token">${esc((x.p.name[0]||'?').toUpperCase())}</span><span class="pname">${esc(x.p.name)}</span><span class="rank">#${i+1}</span></div>
+        <div class="prow"><span class="token">${esc((x.p.name[0]||'?').toUpperCase())}</span><span class="pname">${esc(x.p.name)}</span><span class="lap num">Putaran ${laps}</span><span class="rank">#${i+1}</span></div>
         <div><div class="eyebrow">Saldo</div><div class="pnw num">${fmt(x.cash)}</div></div>
         <div class="dots" aria-label="${na} aset">${na?sortedAssets().filter(a=>a.owner===pid).map(a=>`<i class="${a.mortgaged?'off':''}" style="--gc:${gc(a)}" title="${esc(a.name)}"></i>`).join(''):'<span class="muted small">Belum punya aset</span>'}</div>
         <div class="pgrid num"><div><span>Aset (${na})</span>${fmt(x.asset)}</div><div><span>Utang</span>${fmt(x.debt)}</div><div><span>Kekayaan</span>${fmt(x.nw)}</div></div>
       </button>
-      <div class="row between"><span class="chip ${cls}">${st}</span>${paid?'<span class="chip ok">Gaji P'+r+' ✓</span>':''}<span class="num ${pl>=0?'in':'out'}" style="font-size:.8rem;font-weight:600">${fmtS(pl)}</span></div>
+      <div class="row between"><span class="chip ${cls}">${st}</span>${jails?'<span class="chip neutral">Penjara '+jails+'×</span>':''}<span class="num ${pl>=0?'in':'out'}" style="font-size:.8rem;font-weight:600">${fmtS(pl)}</span></div>
       ${out?'':`<div class="pacts">
-        <button class="btn primary sm" type="button" data-pa-sal="${pid}" ${ended()?'disabled':''}>Gaji ${esc(fmt(M.salary||0))}</button>
+        <button class="btn primary sm" type="button" data-pa-sal="${pid}" ${ended()?'disabled':''}>Gaji ${esc(fmt(M.salary||0))} → P${laps+1}</button>
         <button class="btn sm" type="button" data-pa-jail="${pid}" ${ended()?'disabled':''}>${jail?'Bebaskan':'Penjara'}</button>
         <button class="btn sm danger" type="button" data-pa-bk="${pid}" ${ended()?'disabled':''}>Bangkrut</button></div>`}
     </article>`}).join('');
   $('#bSel').innerHTML=M.players.map(p=>`<button type="button" class="selbtn" data-pb="${p.id}" aria-pressed="${p.id===selB}" style="--pc:${pc(p)}"><i></i>${esc(p.name)}</button>`).join('');
   const x=me(selB);if(!x)return;
-  const h=C.hist[selB],pl=x.nw-M.start,best=h.reduce((b,v,i)=>i&&v.nw-h[i-1].nw>b.v?{v:v.nw-h[i-1].nw,r:i}:b,{v:-Infinity,r:0});
+  const pl=x.nw-M.start,best=bestLap(selB);
   $('#hDetail').textContent='Detail '+x.p.name;
-  $('#bDStats').innerHTML=[['Saldo tunai',fmt(x.cash)],['Aset',fmt(x.asset)+' · '+AS.filter(a=>a.owner===selB).length+' aset'],['Utang gadai',fmt(x.debt)],['Kekayaan bersih',fmt(x.nw)],
+  $('#bJail').innerHTML=jailHtml(selB);
+  $('#bDStats').innerHTML=[['Putaran',String(C.laps[selB])],['Saldo tunai',fmt(x.cash)],['Aset',fmt(x.asset)+' · '+AS.filter(a=>a.owner===selB).length+' aset'],['Utang gadai',fmt(x.debt)],['Kekayaan bersih',fmt(x.nw)],
     ['Laba/rugi total',`<span class="${pl>=0?'in':'out'}">${fmtS(pl)}</span>`],['Putaran terbaik',best.r?('P'+best.r+' · '+fmtS(best.v)):'–']]
     .map(([k,v])=>`<div class="dstat"><span>${k}</span><b class="num">${v}</b></div>`).join('');
 }
@@ -1119,16 +1119,32 @@ document.addEventListener('click',async e=>{
   else if(b.dataset.paBk)declareBankrupt(b.dataset.paBk);
 });
 async function paySalary(pid){
-  const r=M.round||0,amt=M.salary||0,paid=salaryTx(pid,r);
+  const amt=M.salary||0,next=C.laps[pid]+1,last=lastSalary(pid),ago=last?Math.round((BMCloud.now()-last.at)/1000):Infinity;
   if(!(amt>0))return toast('Gaji per putaran masih 0. Atur di tab Pengaturan.');
-  const warn=[paid?nameOf(pid)+' sudah menerima gaji di putaran ini ('+refOf(paid.id)+').':'',inJail(pid)?nameOf(pid)+' sedang di penjara.':''].filter(Boolean).join(' ');
-  await confirmBox({title:'Bayar gaji ke '+nameOf(pid)+'?',rows:[['Dari','Bank'],['Ke',whoHtml(pid)],['Jumlah',`<span class="num">${fmt(amt)}</span>`],['Putaran',String(r)],balRow(pid,amt),balRow(BANK,-amt)],warn,ok:'Bayar gaji',
-    run:async()=>{C=compute();if(C.bank<amt)return'Kas bank tidak cukup.';try{const id=await writeTx({type:'gaji',from:BANK,to:pid,amount:amt,note:'Gaji putaran '+r});toast('Gaji '+fmt(amt)+' ke '+nameOf(pid)+' · '+refOf(id))}catch(x){return errMsg(x)}}});
+  const warn=[ago<90?nameOf(pid)+' baru saja menerima gaji '+Math.max(1,ago)+' detik lalu. Pastikan tidak dobel.':'',inJail(pid)?nameOf(pid)+' sedang di penjara.':''].filter(Boolean).join(' ');
+  await confirmBox({title:'Bayar gaji ke '+nameOf(pid)+'?',rows:[['Ke',whoHtml(pid)],['Jumlah',`<span class="num">${fmt(amt)}</span>`],['Putaran '+esc(nameOf(pid)),(next-1)+' → <b>'+next+'</b>'],balRow(pid,amt),balRow(BANK,-amt)],warn,ok:'Bayar gaji',
+    run:async()=>{C=compute();if(C.bank<amt)return'Kas bank tidak cukup.';try{await writeTx({type:'gaji',from:BANK,to:pid,amount:amt,note:'Gaji putaran '+(C.laps[pid]+1)});toast(nameOf(pid)+' masuk putaran '+next+' · +'+fmt(amt))}catch(x){return errMsg(x)}}});
+}
+/* state pemain baru + catatan keluar-masuk penjara */
+function jailState(pid,on,how){
+  const s=ST[pid]||{},log=(s.jailLog||[]).map(e=>Object.assign({},e)),last=log[log.length-1],at=BMCloud.now(),lap=(C||compute()).laps[pid]||0;
+  if(on&&how==='koreksi'&&last?.out){delete last.out;delete last.lapOut;delete last.how}
+  else if(on)log.push({in:at,lapIn:lap});
+  else if(last&&!last.out)Object.assign(last,{out:at,lapOut:lap,how});
+  else if(s.jail)log.push({out:at,lapOut:lap,how});
+  return Object.assign({},s,{jail:on,jailLog:log.slice(-40)});
+}
+const JAIL_HOW={denda:'bayar denda',bank:'dibebaskan bank',bangkrut:'bangkrut'};
+const clock=t=>new Date(t).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+function jailHtml(pid){
+  const log=(ST[pid]?.jailLog||[]).slice().reverse();
+  return log.map(e=>`<div class="li"><span class="ico ${e.out?'neutral':'warn'}" aria-hidden="true">${e.out?'✓':'!'}</span><span class="mid"><b>${e.in?'Masuk di putaran '+e.lapIn:'Sudah di penjara'}</b><span>${e.in?clock(e.in):''}</span><span>${e.out?'Keluar di putaran '+e.lapOut+' · '+(JAIL_HOW[e.how]||'')+' · '+clock(e.out):'Masih di penjara'}</span></span></div>`).join('')
+    ||'<p class="muted small">Belum pernah masuk penjara.</p>';
 }
 async function toggleJail(pid){
   const j=inJail(pid);
   await confirmBox({title:j?'Bebaskan '+nameOf(pid)+' dari penjara?':'Masukkan '+nameOf(pid)+' ke penjara?',rows:[['Pemain',whoHtml(pid)],['Status baru',j?'Bebas':'Di penjara'],['Denda keluar',fmt(fineOf())]],note:j?'Tidak ada uang yang berpindah. Pakai ini jika pemain keluar lewat dadu kembar atau kartu bebas.':'Pemain bisa membayar denda dari aplikasinya untuk keluar.',ok:j?'Bebaskan':'Masukkan ke penjara',
-    run:async()=>{try{await col('state').doc(pid).set(Object.assign({},ST[pid]||{},{jail:!j}));toast(nameOf(pid)+(j?' bebas':' masuk penjara'))}catch(x){return errMsg(x)}}});
+    run:async()=>{try{await col('state').doc(pid).set(jailState(pid,!j,'bank'));toast(nameOf(pid)+(j?' bebas':' masuk penjara'))}catch(x){return errMsg(x)}}});
 }
 async function declareBankrupt(pid){
   const others=activePlayers().filter(p=>p.id!==pid);
@@ -1156,7 +1172,7 @@ async function runBankrupt(pid,to){
     const fx={[pid]:{a:-book,d:-debt}};if(to!==BANK)fx[to]={a:book,d:debt};
     const patches=own.map(a=>({aid:a.id,patch:to===BANK?{owner:null,houses:0,mortgaged:false}:{owner:to}}));
     await writeTx({type:'bangkrut',from:pid,to,amount:Math.max(0,x.cash),note:nameOf(pid)+' bangkrut',fx,undo:{assets:own.map(a=>({aid:a.id,prev:{owner:pid,houses:0,mortgaged:!!a.mortgaged}})),state:{pid,prev:Object.assign({},ST[pid]||{})}}},patches);
-    await col('state').doc(pid).set({jail:false,bankrupt:true});
+    await col('state').doc(pid).set(Object.assign(inJail(pid)?jailState(pid,false,'bangkrut'):Object.assign({},ST[pid]||{}),{jail:false,bankrupt:true}));
     toast(nameOf(pid)+' dinyatakan bangkrut');
   }catch(x){return errMsg(x)}
   return null;
@@ -1164,21 +1180,17 @@ async function runBankrupt(pid,to){
 function bCharts(){
   if(!window.Chart){noChart(['cAll','cComp','cTrend','cPl']);return}
   themeChart();
-  const L=labels(),pcol=p=>css('--p'+p.c);let cfg,cap;
+  const pcol=p=>css('--p'+p.c),n=C.maxLap;let cfg,cap;
   if(allTab==='nw'||allTab==='cash'){
-    cfg={type:'line',data:{labels:L,datasets:M.players.map(p=>{const d=C.hist[p.id].map(h=>h[allTab]);return{label:p.name,data:d,borderColor:pcol(p),backgroundColor:pcol(p),borderWidth:2.25,tension:.3,pointRadius:d.map((_,i)=>i===d.length-1?4:0),pointHoverRadius:4}})},options:baseOpts()};
-    cap=allTab==='nw'?'Kekayaan bersih = saldo + nilai aset − utang gadai, di akhir tiap putaran.':'Saldo tunai tiap pemain di akhir tiap putaran.';
+    const src=n?C.lapHist:C.hist,L=n?lapNames(n):['Awal','Kini'];
+    cfg={type:'line',data:{labels:L,datasets:M.players.map(p=>{const d=src[p.id].map(h=>h[allTab]);return{label:p.name,data:d,borderColor:pcol(p),backgroundColor:pcol(p),borderWidth:2.25,tension:.3,pointRadius:d.map((_,i)=>i===d.length-1?4:0),pointHoverRadius:4}})},options:baseOpts()};
+    cap=(allTab==='nw'?'Kekayaan bersih (saldo + aset − utang gadai)':'Saldo tunai')+' saat tiap pemain menyelesaikan putarannya. Garis berhenti di putaran terakhir pemain itu.';
   }else if(allTab==='pl'){
-    cfg={type:'bar',data:{labels:L.slice(1),datasets:M.players.map(p=>{const h=C.hist[p.id];return{label:p.name,data:h.slice(1).map((v,i)=>v.nw-h[i].nw),backgroundColor:pcol(p),borderRadius:3,maxBarThickness:18}})},options:baseOpts()};
-    cap='Perubahan kekayaan bersih tiap pemain per putaran. Batang di bawah nol berarti rugi.';
+    cfg={type:'bar',data:{labels:lapNames(n).slice(1),datasets:M.players.map(p=>{const h=C.lapHist[p.id];return{label:p.name,data:h.slice(1).map((v,i)=>v.nw-h[i].nw),backgroundColor:pcol(p),borderRadius:3,maxBarThickness:18}})},options:baseOpts()};
+    cap=n?'Perubahan kekayaan bersih di tiap putaran milik masing-masing pemain.':'Muncul setelah ada pemain yang menerima gaji.';
   }else{
-    cfg={type:'bar',data:{labels:L,datasets:[
-      {label:'Masuk ke bank',data:C.flows.map(f=>f.in),backgroundColor:css('--good'),borderRadius:3,maxBarThickness:22,order:2},
-      {label:'Keluar dari bank',data:C.flows.map(f=>-f.out),backgroundColor:css('--bad'),borderRadius:3,maxBarThickness:22,order:2},
-      {type:'line',label:'Kas bank',data:C.bankHist,borderColor:css('--accent'),backgroundColor:css('--accent'),borderWidth:2.5,tension:.3,pointRadius:0,yAxisID:'y1',order:1}]},
-      options:baseOpts({scales:{x:{stacked:true,grid:{display:false}},y:{stacked:true,grid:{color:css('--line')},ticks:{callback:compact},title:{display:true,text:'Arus per putaran'}},y1:{position:'right',grid:{display:false},ticks:{callback:compact},title:{display:true,text:'Kas bank'}}}})};
-    cfg.options.plugins.tooltip.callbacks.label=c=>' '+c.dataset.label+': '+fmt(Math.abs(c.parsed.y));
-    cap='Uang masuk dan keluar dari bank tiap putaran, dengan garis kas bank. "Awal" berisi modal awal pemain.';
+    cfg={type:'line',data:{labels:C.timeline.map(e=>new Date(e.at).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})),datasets:[{label:'Kas bank',data:C.timeline.map(e=>e.bank),borderColor:css('--accent'),backgroundColor:css('--accent'),borderWidth:2.5,tension:.2,pointRadius:0,pointHoverRadius:4}]},options:baseOpts()};
+    cap='Kas bank setelah setiap transaksi, menurut waktu.';
   }
   mk('cAll',cfg);$('#cAllCap').textContent=cap;
   const sorted=[...C.cur].sort((a,b)=>b.nw-a.nw);
@@ -1192,13 +1204,7 @@ function bCharts(){
 }
 $('#allTabs').addEventListener('click',e=>{const t=e.target.closest('[data-t]');if(!t)return;allTab=t.dataset.t;$$('#allTabs .tab').forEach(x=>x.setAttribute('aria-selected',String(x===t)));bCharts()});
 
-/* ---------- bank: next round & reversal ---------- */
-$('#bNextBtn').addEventListener('click',async()=>{
-  if(ended())return;C=compute();const r=(M.round||0)+1,cur0=M.round||0;
-  const unpaid=activePlayers().filter(p=>!salaryTx(p.id,cur0)&&!inJail(p.id)).map(p=>p.name);
-  await confirmBox({title:'Mulai putaran '+r+'?',rows:[['Putaran sekarang',String(cur0)],['Putaran baru',String(r)],['Belum gaji di putaran '+cur0,unpaid.length?esc(unpaid.join(', ')):'Semua sudah'],['Di penjara',esc(M.players.filter(p=>inJail(p.id)).map(p=>p.name).join(', ')||'–')]],note:'Gaji tidak dibayar otomatis. Bayar lewat tombol Gaji di kartu tiap pemain.',ok:'Mulai putaran '+r,
-    run:async()=>{try{await roomDoc(M.id).update({round:r});toast('Putaran '+r+' dimulai')}catch(x){return errMsg(x)}}});
-});
+/* ---------- bank: reversal ---------- */
 function lastReversible(){return TX.filter(t=>t.type!=='modal'&&t.type!=='koreksi'&&!t.reversed).sort(txSort).pop()}
 $('#bUndo').addEventListener('click',async()=>{
   const t=lastReversible();if(!t)return;C=compute();
@@ -1214,7 +1220,7 @@ async function reverseTx(t){
     const id=await writeTx({type:'koreksi',from:t.to,to:t.from,amount:t.amount,fx:neg,ref:t.id,note:'Koreksi '+refOf(t.id)+' · '+(TYPES[t.type]?.l||t.type)},patches);
     await col('tx').doc(t.id).update({reversed:true,revBy:id});
     if(t.undo?.state)await col('state').doc(t.undo.state.pid).set(t.undo.state.prev);
-    if(t.type==='denda_penjara')await col('state').doc(t.from).set(Object.assign({},ST[t.from]||{},{jail:true}));
+    if(t.type==='denda_penjara')await col('state').doc(t.from).set(jailState(t.from,true,'koreksi'));
     const o=OF.find(x=>x.txId===t.id);if(o)await col('offers').doc(o.id).update({status:'dibatalkan',upd:Date.now(),lastBy:'bank'});
     const au=AU.find(x=>x.txId===t.id);if(au)await col('auctions').doc(au.id).update({status:'batal'});
     toast(refOf(t.id)+' dikoreksi');
@@ -1550,7 +1556,7 @@ function bLedger(){
   const total=rows.length;if(!bShowAll)rows=rows.slice(0,25);
   $('#bLedger').innerHTML=rows.length?rows.map(t=>{
     const b=t.to===BANK?`<span class="in">+${fmt(t.amount)}</span>`:t.from===BANK?`<span class="out">−${fmt(t.amount)}</span>`:`<span class="muted">${fmt(t.amount)}</span>`;
-    return `<tr class="${t.reversed?'rev':''}"><td class="num muted">${refOf(t.id)}</td><td class="num">${t.r}</td><td><span class="tchip">${TYPES[t.type]?.l||esc(t.type)}</span>${t.reversed?' <span class="chip neutral">Dikoreksi</span>':''}</td><td>${whoHtml(t.from)} → ${whoHtml(t.to)}</td><td class="note-cell">${esc(t.note)}${t.by&&t.by!=='bank'?' · oleh '+esc(nameOf(t.by)):''}</td><td class="amt num">${b}</td></tr>`}).join('')
+    return `<tr class="${t.reversed?'rev':''}"><td class="num muted">${refOf(t.id)}</td><td class="num">${lapCell(t)}</td><td><span class="tchip">${TYPES[t.type]?.l||esc(t.type)}</span>${t.reversed?' <span class="chip neutral">Dikoreksi</span>':''}</td><td>${whoHtml(t.from)} → ${whoHtml(t.to)}</td><td class="note-cell">${esc(t.note)}${t.by&&t.by!=='bank'?' · oleh '+esc(nameOf(t.by)):''}</td><td class="amt num">${b}</td></tr>`}).join('')
     :'<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">Belum ada transaksi untuk filter ini.</td></tr>';
   $('#bMore').hidden=total<=25;$('#bMore').textContent=bShowAll?'Tampilkan 25 terbaru':'Tampilkan semua ('+total+')';
 }
@@ -1649,7 +1655,7 @@ $('#setForm').addEventListener('submit',async e=>{
     const players=sEd.rows.map(r=>r.id?Object.assign({},pOf(r.id),{name:r.name.trim(),c:r.c}):{id:'p'+(++pseq),name:r.name.trim(),c:r.c,_new:true});
     const writes=[],fresh=[];
     for(const p of players.filter(p=>p._new)){const pin=randPin();fresh.push(p.name+': '+pin);writes.push(pinDoc(M.id,p.id).set({h:await hashPin(M.id,p.id,pin),enc:await encPin(session.k,pin),changed:false}));
-      writes.push(col('tx').doc().set({at:Date.now(),r:M.round||0,type:'modal',from:BANK,to:p.id,amount:M.start,note:M.round?'Modal awal (bergabung putaran '+M.round+')':'Modal awal',fx:{},by:'bank'}))}
+      writes.push(col('tx').doc().set({at:BMCloud.now(),type:'modal',from:BANK,to:p.id,amount:M.start,note:'Modal awal',fx:{},by:'bank'}))}
     for(const p of removed){TX.filter(t=>t.to===p.id&&t.type==='modal').forEach(t=>writes.push(col('tx').doc(t.id).delete()));writes.push(pinDoc(M.id,p.id).delete())}
     await roomDoc(M.id).update({name:$('#sName').value.trim()||M.name,cur:ck,salary,fine,pseq,players:players.map(({_new,...p})=>p)});
     await Promise.all(writes);
@@ -1658,7 +1664,7 @@ $('#setForm').addEventListener('submit',async e=>{
 });
 $('#bEndBtn').addEventListener('click',async()=>{
   const en=ended();
-  await confirmBox({title:en?'Lanjutkan permainan?':'Akhiri permainan?',rows:[['Putaran',String(M.round||0)],['Pemimpin',esc(standings()[0]?.x.p.name||'–')]],note:en?'Transaksi bisa dicatat lagi.':'Transaksi dikunci dan semua pemain melihat klasemen akhir.',ok:en?'Lanjutkan':'Akhiri permainan',
+  await confirmBox({title:en?'Lanjutkan permainan?':'Akhiri permainan?',rows:[['Putaran terjauh',String(compute().maxLap)],['Pemimpin',esc(standings()[0]?.x.p.name||'–')]],note:en?'Transaksi bisa dicatat lagi.':'Transaksi dikunci dan semua pemain melihat klasemen akhir.',ok:en?'Lanjutkan':'Akhiri permainan',
     run:async()=>{try{await roomDoc(M.id).update({ended:!en,endedAt:Date.now()});toast(en?'Permainan dilanjutkan':'Permainan diakhiri');if(!en)setBTab('akhir');else $('#bEndBtn').textContent='Akhiri permainan'}catch(x){return errMsg(x)}}});
 });
 $('#sDelete').addEventListener('click',async()=>{
@@ -1677,9 +1683,9 @@ $('#bTvBtn').addEventListener('click',()=>{show('table');schedule()});
 $('#tExit').addEventListener('click',()=>{try{document.fullscreenElement&&document.exitFullscreen()}catch(e){}show('bank');schedule()});
 $('#tFull').addEventListener('click',async()=>{try{await document.documentElement.requestFullscreen()}catch(e){toast('Layar penuh tidak tersedia di sini')}});
 function renderTable(){
-  $('#tName').textContent=M.name;$('#tSeal').textContent=cur().sym;$('#tRound').textContent=M.round||0;$('#tBank').textContent=fmt(C.bank);
+  $('#tName').textContent=M.name;$('#tSeal').textContent=cur().sym;$('#tBank').textContent=fmt(C.bank);
   const st=standings();
-  $('#tRank').innerHTML=st.map(s=>`<div style="--pc:${pc(s.x.p)}"><span class="pos">${s.rank}</span><span class="token">${esc((s.x.p.name[0]||'?').toUpperCase())}</span><span style="flex:1">${esc(s.x.p.name)}</span><span class="muted small">${s.assets} aset${inJail(s.x.p.id)?' · penjara':''}${isOut(s.x.p.id)?' · bangkrut':''}</span></div>`).join('');
+  $('#tRank').innerHTML=st.map(s=>`<div style="--pc:${pc(s.x.p)}"><span class="pos">${s.rank}</span><span class="token">${esc((s.x.p.name[0]||'?').toUpperCase())}</span><span style="flex:1">${esc(s.x.p.name)}</span><span class="muted small">Putaran ${C.laps[s.x.p.id]} · ${s.assets} aset${inJail(s.x.p.id)?' · penjara':''}${isOut(s.x.p.id)?' · bangkrut':''}</span></div>`).join('');
   const a=activeAuction();$('#tAucWrap').hidden=!a;
   if(a){const top=bidsOf(a)[0];$('#tAuc').innerHTML=esc(aName(a.aid))+' · '+(top?esc(nameOf(top.pid))+' '+esc(fmt(top.v)):'belum ada tawaran')}
   $('#tFeed').innerHTML=TX.filter(t=>t.type!=='modal').sort(txSort).reverse().slice(0,10).map(t=>`<div><span class="tchip">${esc(TYPES[t.type]?.l||t.type)}</span><span>${whoHtml(t.from)} → ${whoHtml(t.to)}${t.note?' <span class="muted small">· '+esc(t.note)+'</span>':''}</span><b class="num">${fmt(t.amount)}</b></div>`).join('')||'<div class="empty">Belum ada transaksi.</div>';
@@ -1718,10 +1724,11 @@ function renderPlayer(){
   $('#pSeal').textContent=(p.name[0]||'?').toUpperCase();$('#pSeal').style.setProperty('--sealbg',pc(p));
   $('#pVault').style.setProperty('--vaultbg',pc(p));
   $('#pHello').textContent='Halo, '+p.name;$('#pMeta').textContent=M.name+' · '+M.cur;
-  $('#pRound').textContent=M.round||0;syncSoundBtn();
+  $('#pRound').textContent=C.laps[pid];
+  $('#pJail').innerHTML=jailHtml(pid);syncSoundBtn();
   showCash($('#pCash'),x.cash);
-  const h=C.hist[pid],prev=h.length>1?h[h.length-2].cash:x.cash;
-  $('#pCashSub').textContent=h.length>1?fmtS(x.cash-prev)+' dibanding akhir putaran '+(C.R-1):'Modal awal '+fmt(M.start);
+    const laps=C.laps[pid];
+  $('#pCashSub').textContent=laps?fmtS(x.cash-C.lapHist[pid][laps].cash)+' sejak gaji putaran '+laps:'Modal awal '+fmt(M.start);
   const mine=sortedAssets().filter(a=>a.owner===pid),pl=x.nw-M.start;
   $('#pkAsset').textContent=fmt(x.asset);$('#pkAssetD').textContent=mine.length+' aset · '+mine.reduce((s,a)=>s+(a.kind==='properti'&&a.houses<5?a.houses:0),0)+' rumah, '+mine.filter(a=>a.houses===5).length+' hotel';
   $('#pkDebt').textContent=fmt(x.debt);const nm=mine.filter(a=>a.mortgaged).length;$('#pkDebtD').textContent=nm?nm+' aset digadai':'Tidak ada gadai';
@@ -1760,7 +1767,7 @@ function renderPlayer(){
   // ledger
   let rows=TX.filter(t=>t.from===pid||t.to===pid).sort(txSort).reverse();const total=rows.length;if(!pShowAll)rows=rows.slice(0,20);
   $('#pLedger').innerHTML=rows.length?rows.map(t=>{const credit=t.to===pid,other=credit?t.from:t.to;
-    return `<tr class="${t.reversed?'rev':''}"><td class="num muted">${refOf(t.id)}</td><td class="num">${t.r}</td><td><span class="tchip">${TYPES[t.type]?.l||esc(t.type)}</span></td><td>${credit?'dari ':'ke '}${whoHtml(other)}</td><td class="note-cell">${esc(t.note)}</td><td class="amt num ${credit?'in':'out'}">${credit?'+':'−'}${fmt(t.amount)}</td></tr>`}).join('')
+    return `<tr class="${t.reversed?'rev':''}"><td class="num muted">${refOf(t.id)}</td><td class="num">${lapCell(t,pid)}</td><td><span class="tchip">${TYPES[t.type]?.l||esc(t.type)}</span></td><td>${credit?'dari ':'ke '}${whoHtml(other)}</td><td class="note-cell">${esc(t.note)}</td><td class="amt num ${credit?'in':'out'}">${credit?'+':'−'}${fmt(t.amount)}</td></tr>`}).join('')
     :'<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">Belum ada transaksi.</td></tr>';
   $('#pMore').hidden=total<=20;$('#pMore').textContent=pShowAll?'Tampilkan 20 terbaru':'Tampilkan semua ('+total+')';
   if(window.Chart){themeChart();personalCharts(pid,'pTrend','pPl')}else noChart(['pTrend','pPl']);

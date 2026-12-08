@@ -225,6 +225,7 @@ legend{font-size:.8rem;font-weight:700;color:var(--muted);padding:0;margin-botto
 .prow{display:flex;align-items:center;gap:10px;min-width:0}
 .token{width:34px;height:34px;border-radius:50%;background:var(--pc);color:#fff;display:grid;place-items:center;font-weight:900;font-family:var(--f-display);flex:none;box-shadow:inset 0 -3px 0 rgba(0,0,0,.25)}
 .pname{font-weight:800;font-size:1.05rem;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lap{font-size:.78rem;font-weight:800;color:var(--accent-ink);background:var(--accent-soft);border-radius:99px;padding:2px 9px;white-space:nowrap}
 .rank{font-size:.78rem;font-weight:800;color:var(--muted);background:var(--surface-2);border-radius:99px;padding:2px 9px}
 .pnw{font-family:var(--f-display);font-weight:900;font-size:1.75rem;line-height:1.05;overflow-wrap:anywhere}
 .dots{display:flex;flex-wrap:wrap;gap:3px;min-height:18px;align-items:center}
@@ -384,8 +385,6 @@ tfoot td{font-weight:800;background:var(--surface-2)}
   #vBank>.top{gap:8px}
   #vBank>.top>.row{width:100%;gap:6px}
   #vBank>.top .btn{min-height:36px;padding:4px 10px;font-size:.78rem}
-  #vBank>.top #bNextBtn{flex:1 0 auto}
-  #vBank>.top .roundbox{padding:3px 10px}
   .kpis{gap:8px}.kpi{padding:10px 12px}.kpi .v{font-size:1.1rem}.kpi .d{font-size:.7rem}
   .players{grid-template-columns:minmax(0,1fr)}
   .cbox{height:250px}
