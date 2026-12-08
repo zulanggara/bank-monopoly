@@ -1,35 +1,32 @@
-# Bank Monopoli (Cloudflare Pages + D1)
+# Bank Monopoli (Cloudflare Workers + D1)
 
 ```
 public/            halaman (index.html) dan penghubung data (cf.js)
-functions/api/     API di Pages Functions
+src/               Worker: API (api.js) dan titik masuk (worker.js)
 schema.sql         tabel D1
 original.html      salinan versi claude.ai sebelum diubah (tidak ikut di-deploy)
 ```
 
-## Publish pertama kali
+## Publish
 
-Jalankan di folder ini. Upload drag-and-drop di dashboard tidak bisa dipakai karena Functions tidak ikut.
+Repo ini terhubung ke Cloudflare Workers: setiap push ke `main` otomatis ter-deploy
+(deploy command `npx wrangler deploy`, build command kosong).
 
-```bash
-npx wrangler@4 login
-npx wrangler@4 d1 create bank-monopoli
-# salin database_id yang muncul ke wrangler.toml
-npx wrangler@4 d1 execute bank-monopoli --remote --file schema.sql
-npx wrangler@4 d1 execute bank-monopoli --remote --file data-lama.sql   # room & riwayat lama
-npx wrangler@4 pages project create bank-monopoli --production-branch main
-npx wrangler@4 pages secret put BANK_KEY      # kode bank, buat yang panjang
-npx wrangler@4 pages deploy --branch main
-```
+Sekali saja di awal:
 
-Update berikutnya cukup `npx wrangler@4 pages deploy --branch main`.
+1. Buat database D1 `bank-monopoli`, pasang `database_id`-nya di `wrangler.toml`.
+2. Jalankan `schema.sql` (dan `data-lama.sql` untuk data lama) di Console D1.
+3. Di Settings project, tambah **Secret** `BANK_KEY` (kode bank, buat yang panjang).
+   Harus bertipe Secret; variabel teks biasa akan hilang saat deploy berikutnya.
+
+Deploy manual dari laptop: `npx wrangler@4 deploy`
 
 ## Coba di laptop
 
 ```bash
 echo 'BANK_KEY=bank-lokal-123' > .dev.vars
 npx wrangler@4 d1 execute bank-monopoli --local --file schema.sql
-npx wrangler@4 pages dev
+npx wrangler@4 dev
 ```
 
 ## Data dan riwayat
